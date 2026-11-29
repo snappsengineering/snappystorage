@@ -4,8 +4,6 @@ import SnappyStorage
 
 struct EncryptionDemoView: View {
 
-    // MARK: - Properties
-
     private let prefsService = SingleValueService<UserPreferences>(
         destination: .local(.documentDirectory),
         fileName: "UserPreferences"
@@ -21,8 +19,6 @@ struct EncryptionDemoView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var caption = ""
 
-    // MARK: - Body
-
     var body: some View {
         NavigationStack {
             Form {
@@ -37,8 +33,6 @@ struct EncryptionDemoView: View {
         }
     }
 
-    // MARK: - SingleValueService views
-
     private var preferencesSection: some View {
         Section {
             TextField("Display Name", text: $prefs.displayName)
@@ -51,8 +45,6 @@ struct EncryptionDemoView: View {
             Text("Stored as a single UserPreferences.json. Persists across app launches.")
         }
     }
-
-    // MARK: - Encrypted photos views
 
     private var photosSection: some View {
         Section {
@@ -88,10 +80,8 @@ struct EncryptionDemoView: View {
         }
     }
 
-    // MARK: - Helpers
-
     private func loadAll() {
-        prefs = prefsService.fetch() ?? UserPreferences()
+        prefs = (try? prefsService.load()) ?? UserPreferences()
         loadPhotos()
     }
 

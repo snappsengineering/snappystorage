@@ -21,13 +21,9 @@ final class ServiceTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - Helpers
-
     private func makeService() -> Service<StoredObject> {
         Service<StoredObject>(destination: .custom(tempDir.path))
     }
-
-    // MARK: - Read and write
 
     func testSaveAndFetch() {
         let service = makeService()
@@ -35,6 +31,31 @@ final class ServiceTests: XCTestCase {
         service.save(obj)
         XCTAssertEqual(service.fetchAll().count, 1)
         XCTAssertEqual(service.fetch(id: obj.id)?.name, "test")
+    }
+
+    func testCollectionPropertyLazyLoads() {
+        let service = makeService()
+        service.save(StoredObject(name: "via-collection", value: 1))
+        XCTAssertEqual(service.collection.count, 1)
+        XCTAssertEqual(service.collection.first?.name, "via-collection")
+    }
+
+    func testReplaceWithoutPriorLoad() {
+        let service = makeService()
+        let item = StoredObject(name: "fresh-replace", value: 1)
+        service.replace([item])
+        XCTAssertEqual(service.fetchAll().count, 1)
+        let reloaded = Service<StoredObject>(destination: .custom(tempDir.path))
+        XCTAssertEqual(reloaded.fetch(id: item.id)?.name, "fresh-replace")
+    }
+
+    func testPersistAfterUnloadWritesCurrentSnapshot() {
+        let service = makeService()
+        service.save(StoredObject(name: "before-unload", value: 1))
+        service.unload()
+        service.persist()
+        let reloaded = Service<StoredObject>(destination: .custom(tempDir.path))
+        XCTAssertTrue(reloaded.fetchAll().isEmpty)
     }
 
     func testSaveMultiple() {
@@ -64,7 +85,107 @@ final class ServiceTests: XCTestCase {
         XCTAssertTrue(service.fetchAll().isEmpty)
     }
 
-    // MARK: - Persistence
+    func testDeleteMultiple() {
+        let service = makeService()
+        let a = StoredObject(name: "a", value: 1)
+        let b = StoredObject(name: "b", value: 2)
+        let c = StoredObject(name: "c", value: 3)
+        service.save([a, b, c])
+        service.delete([a, c])
+        XCTAssertEqual(service.fetchAll().count, 1)
+        XCTAssertEqual(service.fetch(id: b.id)?.name, "b")
+        XCTAssertNil(service.fetch(id: a.id))
+
+        let reloaded = Service<StoredObject>(destination: .custom(tempDir.path))
+        XCTAssertEqual(reloaded.fetchAll().count, 1)
+        XCTAssertEqual(reloaded.fetchAll().first?.name, "b")
+    }
+
+    func testReplaceSwapsCollection() {
+        let service = makeService()
+        let old = StoredObject(name: "old", value: 1)
+        service.save(old)
+        let replacement = StoredObject(name: "new", value: 2)
+        service.replace([replacement])
+        XCTAssertEqual(service.fetchAll().count, 1)
+        XCTAssertNil(service.fetch(id: old.id))
+        XCTAssertEqual(service.fetch(id: replacement.id)?.name, "new")
+
+        let reloaded = Service<StoredObject>(destination: .custom(tempDir.path))
+        XCTAssertEqual(reloaded.fetchAll().count, 1)
+        XCTAssertNil(reloaded.fetch(id: old.id))
+    }
+
+    func testBatchMutatesAndPersists() {
+        let service = makeService()
+        let keep = StoredObject(name: "keep", value: 1)
+        let drop = StoredObject(name: "drop", value: 2)
+        service.save([keep, drop])
+        service.batch { items in
+            items.remove(drop)
+            items.insert(StoredObject(name: "added", value: 3))
+        }
+        XCTAssertEqual(service.count, 2)
+        XCTAssertNil(service.fetch(id: drop.id))
+        XCTAssertNotNil(service.fetch(id: keep.id))
+
+        let reloaded = Service<StoredObject>(destination: .custom(tempDir.path))
+        XCTAssertEqual(reloaded.count, service.count)
+        XCTAssertEqual(reloaded.fetchAll().count, 2)
+    }
+
+    func testCountMatchesFetchAll() {
+        let service = makeService()
+        XCTAssertEqual(service.count, 0)
+        service.save(StoredObject(name: "a", value: 1))
+        XCTAssertEqual(service.count, 1)
+        XCTAssertEqual(service.count, service.fetchAll().count)
+        service.delete(service.fetchAll())
+        XCTAssertEqual(service.count, 0)
+        service.unload()
+        XCTAssertEqual(service.count, 0)
+    }
+
+    func testFetchIdNilWhenMissing() {
+        let service = makeService()
+        XCTAssertNil(service.fetch(id: "never-existed"))
+        let obj = StoredObject(name: "x", value: 1)
+        service.save(obj)
+        service.delete(obj)
+        XCTAssertNil(service.fetch(id: obj.id))
+    }
+
+    func testLazyLoadDefersCorruptFileDetection() throws {
+        let storage = Storage(location: Location(destination: .custom(tempDir.path), file: File(name: "StoredObject")))
+        try storage.write(Data("not json".utf8))
+
+        let service = Service<StoredObject>(destination: .custom(tempDir.path))
+        XCTAssertNil(service.loadError)
+
+        _ = service.count
+        XCTAssertNotNil(service.loadError)
+        XCTAssertTrue(service.fetchAll().isEmpty)
+    }
+
+    func testUnloadDropsCacheAndReloadsFromDisk() {
+        let service = makeService()
+        service.save(StoredObject(name: "cached", value: 1))
+        service.unload()
+        XCTAssertEqual(service.fetchAll().count, 1)
+        XCTAssertEqual(service.fetchAll().first?.name, "cached")
+    }
+
+    func testUnloadThenExternalCorruptionSurfacesOnNextRead() throws {
+        let service = makeService()
+        service.save(StoredObject(name: "good", value: 1))
+        service.unload()
+
+        let storage = Storage(location: Location(destination: .custom(tempDir.path), file: File(name: "StoredObject")))
+        try storage.write(Data("corrupt".utf8))
+
+        XCTAssertTrue(service.fetchAll().isEmpty)
+        XCTAssertNotNil(service.loadError)
+    }
 
     func testPersistenceAcrossInstances() {
         let s1 = makeService()
@@ -90,8 +211,6 @@ final class ServiceTests: XCTestCase {
         service.reload()
         XCTAssertEqual(service.fetchAll().count, 1)
     }
-
-    // MARK: - Encryption
 
     func testEncryptedRoundTrip() {
         let enc = Encryption(key: Encryption.generateKey())
@@ -131,8 +250,6 @@ final class ServiceTests: XCTestCase {
         XCTAssertNil(service.loadError)
     }
 
-    // MARK: - Error surfacing
-
     func testCorruptFileSetsLoadErrorAndStaysEmpty() throws {
         let storage = Storage(location: Location(destination: .custom(tempDir.path), file: File(name: "StoredObject")))
         try storage.write(Data("not json".utf8))
@@ -159,7 +276,18 @@ final class ServiceTests: XCTestCase {
         XCTAssertNotNil(service.lastError)
     }
 
-    // MARK: - Change hook
+    func testDuplicateIdsInFileLastWins() throws {
+        let id = "dup-id"
+        let json = """
+        [{"id":"\(id)","name":"first","value":1},{"id":"\(id)","name":"second","value":2}]
+        """.data(using: .utf8)!
+        let storage = Storage(location: Location(destination: .custom(tempDir.path), file: File(name: "StoredObject")))
+        try storage.write(json)
+        let service = makeService()
+        XCTAssertEqual(service.count, 1)
+        XCTAssertEqual(service.fetch(id: id)?.name, "second")
+        XCTAssertEqual(service.fetch(id: id)?.value, 2)
+    }
 
     func testCollectionDidChangeOverride() {
         final class TrackingService: Service<StoredObject> {
@@ -169,6 +297,6 @@ final class ServiceTests: XCTestCase {
         let service = TrackingService(destination: .custom(tempDir.path))
         service.save(StoredObject(name: "a", value: 1))
         service.delete(service.fetchAll().first!)
-        XCTAssertEqual(service.changeCount, 2)
+        XCTAssertEqual(service.changeCount, 3)
     }
 }

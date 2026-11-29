@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, "cursor/**"]
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swift build
+      - name: Tests and 100% SnappyStorage line coverage
+        run: ./scripts/coverage-gate.sh
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: ./scripts/linux-build.sh

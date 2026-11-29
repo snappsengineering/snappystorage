@@ -17,17 +17,19 @@ open class BlobService {
         ))
     }
 
-    // MARK: - Read and write
+    // MARK: - Reading
 
     public func fetchData() throws -> Data {
         try storage.read()
     }
 
+    // MARK: - Writing
+
     public func storeData(_ data: Data) throws {
         try storage.write(data)
     }
 
-    // MARK: - Remove
+    // MARK: - Deletion
 
     public func remove() throws {
         try storage.remove()

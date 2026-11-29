@@ -3,15 +3,11 @@ import SnappyStorage
 
 struct SyncDemoView: View {
 
-    // MARK: - Properties
-
     private let service = Service<Note>()
 
     @State private var notes: [Note] = []
     @State private var newTitle = ""
     @State private var newBody = ""
-
-    // MARK: - Body
 
     var body: some View {
         NavigationStack {
@@ -39,8 +35,6 @@ struct SyncDemoView: View {
             .onAppear { reload() }
         }
     }
-
-    // MARK: - Helpers
 
     private func addNote() {
         let note = Note(title: newTitle, body: newBody)

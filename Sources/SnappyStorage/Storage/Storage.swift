@@ -6,17 +6,19 @@ struct Storage {
 
     let location: Location
 
-    // MARK: - Read and write
+    // MARK: - Reading
 
     func read() throws -> Data {
         try FileManager.default.data(at: location.fileURL())
     }
 
+    // MARK: - Writing
+
     func write(_ data: Data) throws {
         try data.writeAtomic(to: location.fileURL())
     }
 
-    // MARK: - Remove
+    // MARK: - Deletion
 
     func remove() throws {
         try FileManager.default.removeIfExists(at: location.fileURL())

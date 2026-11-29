@@ -6,21 +6,16 @@ public enum Destination: Sendable {
     case custom(String)
 }
 
-// MARK: - Deprecated aliases
-
 extension Destination {
 
-    @available(*, deprecated, renamed: "iCloud")
-    public static var cloud: Destination { .iCloud }
-}
-
-// MARK: - URL resolution
-
-extension Destination {
+    // MARK: - URL
 
     func url(for file: File) throws -> URL {
-        try folderURL().appendingPathComponent(file.fileName)
+        try file.validateNameForStorage()
+        return try folderURL().appendingPathComponent(file.fileName)
     }
+
+    // MARK: - Private
 
     private func folderURL() throws -> URL {
         let fileManager = FileManager.default

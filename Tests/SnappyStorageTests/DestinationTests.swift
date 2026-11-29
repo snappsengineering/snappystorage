@@ -3,29 +3,31 @@ import XCTest
 
 final class DestinationTests: XCTestCase {
 
-    // MARK: - Custom
-
     func testCustomResolvesToGivenPath() throws {
         let file = File(name: "Note", fileExtension: "json")
         let url = try Destination.custom("/tmp/snappystorage-tests").url(for: file)
         XCTAssertEqual(url.path, "/tmp/snappystorage-tests/Note.json")
     }
 
-    // MARK: - Deprecated alias
-
-    @available(*, deprecated, message: "intentionally exercises the deprecated .cloud alias")
-    func testCloudAliasResolvesToICloud() {
-        let aliased: Destination = .cloud
-        XCTAssertEqual(aliased, .iCloud)
-    }
-
-    // MARK: - Local
-
     func testLocalResolvesUnderDirectory() throws {
         let file = File(name: "Note", fileExtension: "json")
         let url = try Destination.local(.cachesDirectory).url(for: file)
+        #if os(Linux)
+        XCTAssertTrue(url.path.hasSuffix("Note.json"))
+        #else
         XCTAssertTrue(url.path.contains("Caches"))
+        #endif
         XCTAssertTrue(url.lastPathComponent == "Note.json")
+    }
+
+    func testICloudThrowsWhenContainerUnavailable() {
+        // Exercises `Destination.iCloud` → `ubiquityDocumentsURL()` when no ubiquity container exists.
+        let file = File(name: "Note", fileExtension: "json")
+        XCTAssertThrowsError(try Destination.iCloud.url(for: file)) { error in
+            guard case DestinationError.urlNotFound = error else {
+                return XCTFail("Expected urlNotFound, got \(error)")
+            }
+        }
     }
 }
 

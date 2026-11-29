@@ -1,3 +1,4 @@
+#if canImport(Combine)
 import XCTest
 @testable import SnappyStorage
 
@@ -21,13 +22,9 @@ final class PublishedServiceTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - Helpers
-
     private func makeService() -> PublishedService<StoredObject> {
         PublishedService<StoredObject>(destination: .custom(tempDir.path))
     }
-
-    // MARK: - Tests
 
     func testPublishedStartsWithCollection() {
         let service = makeService()
@@ -50,3 +47,4 @@ final class PublishedServiceTests: XCTestCase {
         XCTAssertTrue(service.published.isEmpty)
     }
 }
+#endif

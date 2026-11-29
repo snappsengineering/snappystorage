@@ -1,26 +1,24 @@
 # Changelog
 
+## 2.0.0
+
+Local-first JSON collections with optional AES-GCM encryption, actor and Combine wrappers, and single-value storage. While `loadError` is set, collection writes return without changing memory or disk until `reload()` or `removeFile()`.
+
+- Collection services: `Service`, `PublishedService`, `ActorService`, `SingleValueService`, `BlobService`.
+- `Storable.migrationDefaults` supplies default values for missing JSON keys on load.
+- `loadError`, `lastError`, `CollectionLoadState`, coalesced persist, backups, lazy `unload()`, O(1) `fetch(id:)` index.
+- Writes blocked when the backing file failed to load; recover via `reload()` or `removeFile()`.
+- Keychain-backed encryption keys; `Encryption.migrateKeyStringToKeychain` on Apple platforms.
+- `ActorService` exposes persist failures via `lastError` (no silent `try?` on disk write).
+- `collectionDidChange()` on `Service` runs after collection changes, successful persist, and persist failures (not after blocked writes).
+- Duplicate ids in one JSON file collapse last-wins; load logs the count of dropped duplicates.
+
+### Breaking
+
+- `ActorService.init` does not throw.
+- `Destination.cloud` removed; use `.iCloud`.
+- `SingleValueService`: use `load()` only; missing file returns `nil`, corrupt file throws.
+
 ## 1.0.0
 
-### Removed
-
-- `PublishedSingleValueService` — zero consumers, duplicate of the `PublishedService` pattern for a different base.
-- `Layout`, `ChunkPolicy`, `AutomaticThresholds`, `CollectionLayout` — unimplemented (3 of 4 cases threw at runtime), zero consumers. Design preserved in `docs/STORAGE_LAYOUT.md`; will return once chunked/perRecord storage actually ships.
-- `ServiceBacking`, `Payload` — folded into internal `Persistence`.
-- `EncryptionError.keyGenerationFailed`, `FileManager.modificationDate(at:)` — dead code.
-- `AsyncStorage`, `SingleValueService.exists`, `Storage.lastUpdated`, `Destination.makeURL` (already absent) — confirmed gone.
-
-### Changed
-
-- `Storage`, `Location`, `File` dropped their phantom generic type parameter.
-- `ActorService.updates` is now `public let` instead of a computed property; `ActorService` gained `deinit { continuation.finish() }`.
-- `Storable.generateHexID(length:)` now actually respects `length` (previously always produced ≤6 hex digits of entropy regardless of the requested length).
-- `Service.init` no longer `fatalError`s on a corrupt/undecryptable file. It starts with an empty collection, leaves the file untouched, and sets `loadError`.
-- `Service` gained `open func collectionDidChange()`, called once after every successful `save`/`delete`. `PublishedService` now overrides this single hook instead of overriding `save`/`delete` three times each.
-- `SingleValueService` gained `func load() throws -> T?`; `fetch()` keeps its old lenient behavior (`try? load()`).
-- `Destination.cloud` renamed to `.iCloud`; `.cloud` kept as a `@available(*, deprecated)` alias for one release.
-
-### Added
-
-- `BlobService` — public raw-`Data` storage for blobs (PDFs, images) that don't fit the `Storable` JSON model. Replaces the `main`-branch public `Storage` class for that use case.
-- `Service.loadError` / `Service.lastError` — surface load and persist failures instead of silently swallowing them.
+Initial public API: file-backed collections, encryption, destinations, and migration defaults for evolving models.

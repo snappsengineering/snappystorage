@@ -1,10 +1,23 @@
 import Foundation
 
+public enum SingleValueLoadState: Sendable, Equatable {
+    case notRead
+    case present
+    case missing
+    case failed
+}
+
 open class SingleValueService<T: Codable> {
 
     // MARK: - Properties
 
     private let persistence: Persistence
+    public private(set) var lastError: Error?
+    public private(set) var lastLoadState: SingleValueLoadState = .notRead
+
+    public var loadError: Error? {
+        lastLoadState == .failed ? lastError : nil
+    }
 
     // MARK: - Lifecycle
 
@@ -26,30 +39,46 @@ open class SingleValueService<T: Codable> {
         )
     }
 
-    // MARK: - Read
+    // MARK: - Loading
 
-    /// Throwing read — surfaces corrupt data or decrypt failure instead of silently
-    /// returning `nil`. Prefer this over `fetch()` when overwriting with a default
-    /// value on `nil` would destroy an undecryptable-but-recoverable file.
+    /// Reads the value from disk. Returns `nil` when no file exists. Throws on decode/decrypt failure and sets `lastLoadState` / `lastError`.
     public func load() throws -> T? {
         do {
-            return try persistence.read(T.self)
+            let value = try persistence.read(T.self)
+            lastLoadState = .present
+            lastError = nil
+            return value
         } catch StorageError.fileDoesNotExist {
+            lastLoadState = .missing
+            lastError = nil
             return nil
+        } catch {
+            lastLoadState = .failed
+            lastError = error
+            StorageLog.warning("SingleValueService load failed: \(error.localizedDescription)", category: "SingleValue")
+            throw error
         }
     }
 
-    public func fetch() -> T? {
-        try? load()
-    }
-
-    // MARK: - Write
+    // MARK: - Writing
 
     public func save(_ value: T) throws {
         try persistence.write(value)
+        lastError = nil
+        lastLoadState = .present
     }
+
+    // MARK: - Deletion
 
     public func remove() throws {
         try persistence.remove()
+        lastError = nil
+        lastLoadState = .missing
+    }
+
+    // MARK: - Backup
+
+    public func backupFile(suffix: String = "bak") throws -> URL? {
+        try persistence.createBackup(suffix: suffix)
     }
 }

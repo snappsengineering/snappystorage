@@ -3,8 +3,6 @@ import XCTest
 
 final class ErrorDescriptionTests: XCTestCase {
 
-    // MARK: - StorageError
-
     func testStorageErrorDescriptions() {
         XCTAssertEqual(StorageError.fileDoesNotExist.errorDescription, "Storage file does not exist")
         XCTAssertEqual(
@@ -14,8 +12,6 @@ final class ErrorDescriptionTests: XCTestCase {
         XCTAssertNotNil(StorageError.ioError(EncoderError.encodingFailed(NSError(domain: "t", code: 1))).errorDescription)
     }
 
-    // MARK: - EncryptionError
-
     func testEncryptionErrorDescriptions() {
         let underlying = NSError(domain: "t", code: 1)
         XCTAssertNotNil(EncryptionError.encryptionFailed(underlying).errorDescription)
@@ -23,16 +19,14 @@ final class ErrorDescriptionTests: XCTestCase {
         XCTAssertEqual(EncryptionError.invalidData.errorDescription, "Invalid encrypted data")
     }
 
-    // MARK: - KeychainError
-
+    #if canImport(Security)
     func testKeychainErrorDescriptions() {
         XCTAssertNotNil(KeychainError.saveFailed(-1).errorDescription)
         XCTAssertNotNil(KeychainError.loadFailed(-1).errorDescription)
         XCTAssertNotNil(KeychainError.deleteFailed(-1).errorDescription)
         XCTAssertEqual(KeychainError.invalidKeyData.errorDescription, "Keychain item is not a valid encryption key")
     }
-
-    // MARK: - EncoderError
+    #endif
 
     func testEncoderErrorDescriptions() {
         let underlying = NSError(domain: "t", code: 1)
@@ -40,13 +34,9 @@ final class ErrorDescriptionTests: XCTestCase {
         XCTAssertNotNil(EncoderError.decodingFailed(underlying).errorDescription)
     }
 
-    // MARK: - DestinationError
-
     func testDestinationErrorDescription() {
         XCTAssertNotNil(DestinationError.urlNotFound("detail").errorDescription)
     }
-
-    // MARK: - JSON coding failure paths
 
     func testEncodePayloadWrapsEncodingFailure() {
         struct NotEncodable: Encodable {

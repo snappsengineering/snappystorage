@@ -5,10 +5,19 @@ public actor ActorService<T: Storable & Sendable> {
     // MARK: - Properties
 
     private let persistence: Persistence
-    private var collection: Set<T>
+    private let configuration: ServiceConfiguration
+    private static var logCategory: String { "\(T.self)" }
+
+    private var store = CollectionStore<T>()
     private let continuation: AsyncStream<Set<T>>.Continuation
 
-    public let updates: AsyncStream<Set<T>>
+    private var coalesceTask: Task<Void, Never>?
+
+    public var loadError: Error? { store.loadError }
+
+    public var lastError: Error? { store.lastError }
+
+    public nonisolated let updates: AsyncStream<Set<T>>
 
     // MARK: - Lifecycle
 
@@ -18,9 +27,11 @@ public actor ActorService<T: Storable & Sendable> {
         fileExtension: String = "json",
         jsonEncoder: JSONEncoder = JSONEncoder(),
         jsonDecoder: JSONDecoder = JSONDecoder(),
-        encryption: Encryption? = nil
-    ) throws {
-        let persistence = Persistence(
+        encryption: Encryption? = nil,
+        configuration: ServiceConfiguration = ServiceConfiguration()
+    ) {
+        self.configuration = configuration
+        self.persistence = Persistence(
             destination: destination,
             fileName: fileName ?? "\(T.self)",
             fileExtension: fileExtension,
@@ -28,59 +39,166 @@ public actor ActorService<T: Storable & Sendable> {
             decoder: jsonDecoder,
             encryption: encryption
         )
-        self.persistence = persistence
-        do {
-            self.collection = Set(try persistence.read([T].self))
-        } catch StorageError.fileDoesNotExist {
-            self.collection = []
-        }
         let (stream, continuation) = AsyncStream<Set<T>>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.updates = stream
         self.continuation = continuation
-        continuation.yield(collection)
+        continuation.yield([])
     }
 
     deinit {
         continuation.finish()
     }
 
-    // MARK: - Read
+    // MARK: - Collection
+
+    public var loadState: CollectionLoadState {
+        store.loadState
+    }
+
+    @discardableResult
+    public func load() -> CollectionLoadState {
+        loadIfNeeded()
+        return loadState
+    }
+
+    public func preload() {
+        loadIfNeeded()
+    }
 
     public func fetchAll() -> Set<T> {
-        collection
+        loadIfNeeded()
+        return store.collection!
     }
 
     public func fetch(id: String) -> T? {
-        collection.first { $0.id == id }
+        loadIfNeeded()
+        return store.index[id]
     }
 
-    // MARK: - Write
+    public var count: Int {
+        loadIfNeeded()
+        return store.index.count
+    }
 
     public func save(_ item: T) {
-        collection.upsert(item)
-        persist()
+        guard mutate({ $0.save(item) }) else { return }
+        schedulePersist()
     }
 
     public func save(_ items: Set<T>) {
-        items.forEach { collection.upsert($0) }
-        persist()
+        guard mutate({ $0.save(items) }) else { return }
+        schedulePersist()
     }
 
     public func delete(_ item: T) {
-        collection.remove(item)
-        persist()
+        guard mutate({ $0.delete(item) }) else { return }
+        schedulePersist()
     }
 
-    // MARK: - File management
+    public func delete(_ items: Set<T>) {
+        guard mutate({ $0.delete(items) }) else { return }
+        schedulePersist()
+    }
+
+    public func replace(_ items: Set<T>) {
+        guard mutate({ $0.replace(items) }) else { return }
+        schedulePersist()
+    }
+
+    public func batch(_ changes: (inout Set<T>) -> Void) {
+        guard mutate({ $0.batch(changes) }) else { return }
+        schedulePersist()
+    }
+
+    public func setExactlyOne(_ item: T?) {
+        batch { items in
+            items = item.map { Set([$0]) } ?? []
+        }
+    }
+
+    /// Same as `save(_:)`; kept for API compatibility.
+    public func setDefaultItem(_ item: T) {
+        save(item)
+    }
+
+    // MARK: - Persistence
+
+    public func flush() {
+        coalesceTask?.cancel()
+        coalesceTask = nil
+        guard store.isLoaded else { return }
+        performPersist()
+    }
+
+    public func backupFile(suffix: String = "bak") throws -> URL? {
+        try persistence.createBackup(suffix: suffix)
+    }
+
+    public func persistThrowing() throws {
+        flush()
+        guard let lastError = store.lastError else { return }
+        throw lastError
+    }
+
+    // MARK: - Loading
 
     public func removeFile() throws {
         try persistence.remove()
+        coalesceTask?.cancel()
+        coalesceTask = nil
+        store.afterRemoveFile()
+        continuation.yield([])
+    }
+
+    public func reload() {
+        coalesceTask?.cancel()
+        coalesceTask = nil
+        store.reload(from: persistence, typeName: Self.logCategory)
+        continuation.yield(store.collection!)
+    }
+
+    public func unload() {
+        coalesceTask?.cancel()
+        coalesceTask = nil
+        store.unload()
+        continuation.yield([])
     }
 
     // MARK: - Private
 
-    private func persist() {
-        try? persistence.write(Array(collection))
-        continuation.yield(collection)
+    @discardableResult
+    private func mutate(_ body: (inout CollectionStore<T>) -> Bool) -> Bool {
+        loadIfNeeded()
+        return body(&store)
+    }
+
+    private func loadIfNeeded() {
+        guard !store.isLoaded else { return }
+        let loaded = CollectionStore<T>.load(from: persistence, typeName: Self.logCategory)
+        _ = store.adoptInitialLoad(loaded)
+        continuation.yield(store.collection!)
+    }
+
+    private func schedulePersist() {
+        if let delay = CollectionStore<T>.coalesceDelay(interval: configuration.persistCoalesceInterval) {
+            coalesceTask?.cancel()
+            coalesceTask = Task {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                performPersist()
+            }
+        } else {
+            performPersist()
+        }
+    }
+
+    func persist() {
+        schedulePersist()
+    }
+
+    private func performPersist() {
+        let outcome = store.writeToDisk(persistence: persistence, logCategory: Self.logCategory)
+        guard case .finished(let snapshot) = outcome else { return }
+        continuation.yield(snapshot)
     }
 }

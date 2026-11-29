@@ -1,16 +1,16 @@
 import Foundation
 
-// MARK: - Storable
-
 public protocol Storable: Codable, Hashable, Identifiable {
     var id: String { get }
-}
 
-// MARK: - Default implementations
+    static var migrationDefaults: [String: Any] { get }
+}
 
 extension Storable {
 
-    public static func generateHexID(length: Int = 6) -> String {
+    public static var migrationDefaults: [String: Any] { [:] }
+
+    public static func generateHexID(length: Int = 12) -> String {
         let digits = "0123456789ABCDEF"
         return String((0..<length).map { _ in digits.randomElement()! })
     }
@@ -25,6 +25,8 @@ extension Storable {
 }
 
 extension Set where Element: Storable {
+
+    // MARK: - Collection
 
     mutating func upsert(_ item: Element) {
         remove(item)

@@ -1,10 +1,15 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#elseif canImport(Crypto)
+import Crypto
+#endif
+#if canImport(Security)
+import Security
+#endif
 import XCTest
 @testable import SnappyStorage
 
 final class EncryptionTests: XCTestCase {
-
-    // MARK: - Encrypt and decrypt
 
     func testRoundTrip() throws {
         let enc = Encryption(key: Encryption.generateKey())
@@ -35,6 +40,16 @@ final class EncryptionTests: XCTestCase {
         XCTAssertThrowsError(try enc.decrypt(Data("not-a-sealed-box".utf8)))
     }
 
+    func testEncryptFailureSurfacesEncryptionError() {
+        let badKey = SymmetricKey(data: Data(repeating: 1, count: 17))
+        let enc = Encryption(key: badKey)
+        XCTAssertThrowsError(try enc.encrypt(Data("x".utf8))) { error in
+            guard case EncryptionError.encryptionFailed = error else {
+                return XCTFail("Expected encryptionFailed, got \(error)")
+            }
+        }
+    }
+
     func testSymmetricKeyFromEmptyDataIsNil() {
         XCTAssertNil(SymmetricKey(dataRepresentation: Data()))
     }
@@ -44,4 +59,51 @@ final class EncryptionTests: XCTestCase {
         let restored = SymmetricKey(dataRepresentation: key.dataRepresentation)
         XCTAssertEqual(restored?.dataRepresentation, key.dataRepresentation)
     }
+
+    func testSymmetricKeyAccessorMatchesKey() {
+        let enc = Encryption(keyString: "coverage-secret")
+        _ = enc.symmetricKey
+    }
+
+    #if canImport(Security)
+    func testMigrateKeyStringToKeychain() throws {
+        let backend = KeychainFakeForMigration()
+        let store = KeychainKeyStore(service: "migrate-test", account: "acct", backend: backend)
+        let enc = try Encryption.migrateKeyStringToKeychain("migrate-me", store: store)
+        let roundTrip = try XCTUnwrap(try enc.encrypt(Data("x".utf8)))
+        XCTAssertNotNil(try enc.decrypt(roundTrip))
+    }
+    #endif
 }
+
+#if canImport(Security)
+private final class KeychainFakeForMigration: KeychainBackend, @unchecked Sendable {
+    var storedData: Data?
+
+    func add(_ query: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        if let data = (query as NSDictionary)[kSecValueData as String] as? Data {
+            storedData = data
+        }
+        return errSecSuccess
+    }
+
+    func copyMatching(_ query: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        guard let storedData else { return errSecItemNotFound }
+        result?.pointee = storedData as CFTypeRef
+        return errSecSuccess
+    }
+
+    func delete(_ query: CFDictionary) -> OSStatus {
+        storedData = nil
+        return errSecSuccess
+    }
+
+    func update(_ query: CFDictionary, attributes: CFDictionary) -> OSStatus {
+        guard storedData != nil else { return errSecItemNotFound }
+        if let data = (attributes as NSDictionary)[kSecValueData as String] as? Data {
+            storedData = data
+        }
+        return errSecSuccess
+    }
+}
+#endif

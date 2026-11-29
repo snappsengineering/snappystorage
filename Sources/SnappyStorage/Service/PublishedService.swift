@@ -1,5 +1,6 @@
-import Foundation
+#if canImport(Combine)
 import Combine
+import Foundation
 
 open class PublishedService<T: Storable>: Service<T>, ObservableObject {
 
@@ -15,7 +16,8 @@ open class PublishedService<T: Storable>: Service<T>, ObservableObject {
         fileExtension: String = "json",
         jsonEncoder: JSONEncoder = JSONEncoder(),
         jsonDecoder: JSONDecoder = JSONDecoder(),
-        encryption: Encryption? = nil
+        encryption: Encryption? = nil,
+        configuration: ServiceConfiguration = ServiceConfiguration()
     ) {
         super.init(
             destination: destination,
@@ -23,14 +25,24 @@ open class PublishedService<T: Storable>: Service<T>, ObservableObject {
             fileExtension: fileExtension,
             jsonEncoder: jsonEncoder,
             jsonDecoder: jsonDecoder,
-            encryption: encryption
+            encryption: encryption,
+            configuration: configuration
         )
         published = collection
     }
 
-    // MARK: - Change hook
+    // MARK: - Collection
 
     open override func collectionDidChange() {
-        published = collection
+        let refresh = { [self] in
+            objectWillChange.send()
+            published = collection
+        }
+        if Thread.isMainThread {
+            refresh()
+        } else {
+            DispatchQueue.main.async(execute: refresh)
+        }
     }
 }
+#endif

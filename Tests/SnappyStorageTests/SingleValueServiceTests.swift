@@ -21,9 +21,7 @@ final class SingleValueServiceTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - Read and write
-
-    func testSaveAndFetch() throws {
+    func testSaveAndLoad() throws {
         struct AppConfig: Codable, Equatable { var name: String; var version: String }
         let svc = SingleValueService<AppConfig>(
             destination: .custom(tempDir.path),
@@ -31,16 +29,20 @@ final class SingleValueServiceTests: XCTestCase {
         )
         let config = AppConfig(name: "Alice", version: "1.0")
         try svc.save(config)
-        let fetched = svc.fetch()
-        XCTAssertEqual(fetched, config)
+        let loaded = try svc.load()
+        XCTAssertEqual(loaded, config)
+        XCTAssertEqual(svc.lastLoadState, .present)
+        XCTAssertNil(svc.loadError)
     }
 
-    func testFetchReturnsNilWhenEmpty() {
+    func testLoadReturnsNilWhenMissing() throws {
         let svc = SingleValueService<String>(
             destination: .custom(tempDir.path),
             fileName: "empty"
         )
-        XCTAssertNil(svc.fetch())
+        XCTAssertNil(try svc.load())
+        XCTAssertEqual(svc.lastLoadState, .missing)
+        XCTAssertNil(svc.loadError)
     }
 
     func testRemove() throws {
@@ -50,10 +52,9 @@ final class SingleValueServiceTests: XCTestCase {
         )
         try svc.save(true)
         try svc.remove()
-        XCTAssertNil(svc.fetch())
+        XCTAssertNil(try svc.load())
+        XCTAssertEqual(svc.lastLoadState, .missing)
     }
-
-    // MARK: - Encryption
 
     func testEncryptedSingleValue() throws {
         let enc = Encryption(key: Encryption.generateKey())
@@ -63,22 +64,25 @@ final class SingleValueServiceTests: XCTestCase {
             encryption: enc
         )
         try svc.save("classified")
-        XCTAssertEqual(svc.fetch(), "classified")
+        XCTAssertEqual(try svc.load(), "classified")
     }
 
-    // MARK: - load() vs fetch()
-
-    func testLoadReturnsNilWhenMissing() throws {
-        let svc = SingleValueService<String>(destination: .custom(tempDir.path), fileName: "missing")
-        XCTAssertNil(try svc.load())
+    func testBackupFileCreatesSibling() throws {
+        struct AppConfig: Codable { var theme: String }
+        let svc = SingleValueService<AppConfig>(destination: .custom(tempDir.path), fileName: "cfg")
+        try svc.save(AppConfig(theme: "dark"))
+        let backup = try XCTUnwrap(svc.backupFile())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.path))
     }
 
-    func testLoadThrowsOnCorruptData() throws {
+    func testLoadThrowsOnCorruptDataAndSetsLoadError() throws {
         let storage = Storage(location: Location(destination: .custom(tempDir.path), file: File(name: "corrupt")))
         try storage.write(Data("not json".utf8))
         let svc = SingleValueService<String>(destination: .custom(tempDir.path), fileName: "corrupt")
         XCTAssertThrowsError(try svc.load())
-        // fetch() stays lenient — returns nil instead of throwing.
-        XCTAssertNil(svc.fetch())
+        XCTAssertEqual(svc.lastLoadState, .failed)
+        XCTAssertNotNil(svc.loadError)
+        XCTAssertNotNil(svc.lastError)
+        XCTAssertEqual(svc.loadError?.localizedDescription, svc.lastError?.localizedDescription)
     }
 }

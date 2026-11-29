@@ -20,22 +20,44 @@ final class FileManagerExtensionsTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - ensureDirectory
-
     func testEnsureDirectoryCreatesMissingFolder() throws {
         let fileURL = tempDir.appendingPathComponent("nested/file.json")
         try Data("x".utf8).writeAtomic(to: fileURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
-    // MARK: - removeIfExists
-
     func testRemoveIfExistsNoOpWhenMissing() throws {
         let missing = tempDir.appendingPathComponent("nope.json")
         XCTAssertNoThrow(try FileManager.default.removeIfExists(at: missing))
     }
 
-    // MARK: - data(at:)
+    func testRemoveIfExistsThrowsIOErrorWhenRemoveFails() throws {
+        #if os(Linux)
+        throw XCTSkip("NSFileImmutable is not reliably supported on Linux")
+        #endif
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let url = tempDir.appendingPathComponent("immutable")
+        try Data("x".utf8).write(to: url)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: url.path) }
+        XCTAssertThrowsError(try FileManager.default.removeIfExists(at: url)) { error in
+            guard case StorageError.ioError = error else {
+                return XCTFail("Expected ioError, got \(error)")
+            }
+        }
+    }
+
+    func testWriteAtomicThrowsIOErrorWhenWriteFails() throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let blocker = tempDir.appendingPathComponent("blocker")
+        try Data("x".utf8).write(to: blocker)
+        let blockedFile = blocker.appendingPathComponent("nested.json")
+        XCTAssertThrowsError(try Data("y".utf8).writeAtomic(to: blockedFile)) { error in
+            guard case StorageError.ioError = error else {
+                return XCTFail("Expected ioError, got \(error)")
+            }
+        }
+    }
 
     func testDataAtThrowsFileDoesNotExist() {
         let missing = tempDir.appendingPathComponent("nope.json")
@@ -56,7 +78,30 @@ final class FileManagerExtensionsTests: XCTestCase {
         }
     }
 
-    // MARK: - ensureDirectory failure
+    func testLocalApplicationSupportDestinationResolves() throws {
+        let url = try Destination.local(.applicationSupportDirectory).url(for: File(name: "Probe"))
+        XCTAssertFalse(url.path.isEmpty)
+        let parent = url.deletingLastPathComponent()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: parent.path))
+    }
+
+    func testUbiquityDocumentsURLThrowsWhenContainerUnavailable() {
+        XCTAssertThrowsError(
+            try FileManager.default.ubiquityDocumentsURL(containerURLProvider: { _ in nil })
+        ) { error in
+            guard case DestinationError.urlNotFound = error else {
+                return XCTFail("Expected urlNotFound, got \(error)")
+            }
+        }
+    }
+
+    func testUbiquityDocumentsURLAppendsDocumentsFolder() throws {
+        let url = try FileManager.default.ubiquityDocumentsURL(
+            folderName: "Documents",
+            containerURLProvider: { _ in URL(fileURLWithPath: "/tmp/fake-icloud") }
+        )
+        XCTAssertEqual(url.path, "/tmp/fake-icloud/Documents")
+    }
 
     /// A file blocking an intermediate path component makes `createDirectory` fail.
     func testEnsureDirectoryThrowsWhenBlockedByFile() throws {

@@ -2,13 +2,9 @@ import Foundation
 
 public enum StorageError: LocalizedError {
 
-    // MARK: - Cases
-
     case fileDoesNotExist
     case directoryCreationFailed(String)
     case ioError(Error)
-
-    // MARK: - LocalizedError
 
     public var errorDescription: String? {
         switch self {

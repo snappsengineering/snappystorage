@@ -10,7 +10,10 @@ struct Location {
 
 extension Location {
 
+    // MARK: - URL
+
     func fileURL() throws -> URL {
-        try destination.url(for: file)
+        try file.validateNameForStorage()
+        return try destination.url(for: file)
     }
 }

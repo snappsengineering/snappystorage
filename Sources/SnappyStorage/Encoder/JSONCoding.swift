@@ -2,6 +2,8 @@ import Foundation
 
 extension JSONEncoder {
 
+    // MARK: - Writing
+
     func encodePayload<T: Encodable>(_ value: T) throws -> Data {
         do {
             return try encode(value)
@@ -12,6 +14,8 @@ extension JSONEncoder {
 }
 
 extension JSONDecoder {
+
+    // MARK: - Reading
 
     func decodePayload<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do {

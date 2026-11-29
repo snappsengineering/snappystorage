@@ -2,6 +2,8 @@ import Foundation
 
 extension FileManager {
 
+    // MARK: - Directory
+
     func exists(at url: URL) -> Bool {
         fileExists(atPath: url.path)
     }
@@ -25,6 +27,8 @@ extension FileManager {
         }
     }
 
+    // MARK: - Reading
+
     func data(at url: URL) throws -> Data {
         guard exists(at: url) else { throw StorageError.fileDoesNotExist }
         do {
@@ -37,10 +41,16 @@ extension FileManager {
 
 extension Data {
 
+    // MARK: - Writing
+
     func writeAtomic(to url: URL) throws {
         try FileManager.default.ensureDirectory(at: url)
         do {
+            #if os(iOS)
+            try write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
             try write(to: url, options: .atomic)
+            #endif
         } catch {
             throw StorageError.ioError(error)
         }

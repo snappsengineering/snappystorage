@@ -1,11 +1,17 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#elseif canImport(Crypto)
+@preconcurrency import Crypto
+#endif
 
 public struct Encryption: Sendable {
 
     // MARK: - Properties
 
     private let key: SymmetricKey
+
+    public var symmetricKey: SymmetricKey { key }
 
     // MARK: - Lifecycle
 
@@ -18,27 +24,27 @@ public struct Encryption: Sendable {
         self.key = SymmetricKey(data: hash)
     }
 
-    /// Loads an existing key from the keychain or creates and stores a new one.
+    #if canImport(Security)
     public init(keychain store: KeychainKeyStore) throws {
         self.key = try store.loadOrCreate()
     }
-
-    // MARK: - Public
+    #endif
 
     public static func generateKey() -> SymmetricKey {
         SymmetricKey(size: .bits256)
     }
 
+    // MARK: - Writing
+
     public func encrypt(_ data: Data) throws -> Data {
-        let sealed: AES.GCM.SealedBox
         do {
-            sealed = try AES.GCM.seal(data, using: key)
+            return try AES.GCM.seal(data, using: key).combined! // nonce prepended in combined form
         } catch {
             throw EncryptionError.encryptionFailed(error)
         }
-        guard let combined = sealed.combined else { throw EncryptionError.invalidData }
-        return combined
     }
+
+    // MARK: - Reading
 
     public func decrypt(_ data: Data) throws -> Data {
         do {
@@ -52,6 +58,8 @@ public struct Encryption: Sendable {
 
 extension SymmetricKey {
 
+    // MARK: - Private
+
     var dataRepresentation: Data {
         withUnsafeBytes { Data($0) }
     }
@@ -63,6 +71,8 @@ extension SymmetricKey {
 }
 
 extension Encryption? {
+
+    // MARK: - Payload
 
     func sealedPayload(from data: Data) throws -> Data {
         guard let encryption = self else { return data }

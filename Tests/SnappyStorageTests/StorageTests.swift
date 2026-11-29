@@ -21,8 +21,6 @@ final class StorageTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - Helpers
-
     private func makeStorage(fileName: String = "test") -> Storage {
         Storage(
             location: Location(
@@ -42,8 +40,6 @@ final class StorageTests: XCTestCase {
             encryption: encryption
         )
     }
-
-    // MARK: - Read and write
 
     func testWriteAndRead() throws {
         let storage = makeStorage()
@@ -67,8 +63,6 @@ final class StorageTests: XCTestCase {
         XCTAssertThrowsError(try makePersistence().read([StoredObject].self))
     }
 
-    // MARK: - Remove
-
     func testRemoveDeletesFile() throws {
         let storage = makeStorage(fileName: "removable")
         try storage.write(Data("temp".utf8))
@@ -76,8 +70,6 @@ final class StorageTests: XCTestCase {
         try storage.remove()
         XCTAssertThrowsError(try storage.read())
     }
-
-    // MARK: - Persistence (encode/encrypt round trip)
 
     func testPersistenceRoundTrip() throws {
         let persistence = makePersistence()
@@ -98,5 +90,54 @@ final class StorageTests: XCTestCase {
         try persistence.write([StoredObject(name: "a", value: 1)])
         try persistence.remove()
         XCTAssertThrowsError(try persistence.read([StoredObject].self))
+    }
+
+    /// Random content per run rather than one fixed fixture, to catch encoding/encryption
+    /// edge cases (empty strings, unicode, extreme ints) that hand-picked values could miss.
+    private func randomStoredObjects(count: Int) -> [StoredObject] {
+        let unicodePool = ["", "plain", "emoji-😀🚀", "quote-\"escaped\"", "newline-\nvalue", "unicode-日本語", "null-byte-\0-ish"]
+        return (0..<count).map { _ in
+            StoredObject(
+                name: unicodePool.randomElement()!,
+                value: Int.random(in: Int.min...Int.max)
+            )
+        }
+    }
+
+    func testPersistenceRoundTripWithRandomizedContentUnencrypted() throws {
+        for _ in 0..<10 {
+            let persistence = makePersistence(fileName: "fuzz-plain-\(UUID().uuidString)")
+            let originals = randomStoredObjects(count: 5)
+            try persistence.write(originals)
+            let loaded = try persistence.read([StoredObject].self)
+            XCTAssertEqual(Set(loaded.map(\.id)), Set(originals.map(\.id)))
+            for original in originals {
+                let match = loaded.first { $0.id == original.id }
+                XCTAssertEqual(match?.name, original.name)
+                XCTAssertEqual(match?.value, original.value)
+            }
+        }
+    }
+
+    func testPersistenceRoundTripWithRandomizedContentEncrypted() throws {
+        for _ in 0..<10 {
+            let enc = Encryption(key: Encryption.generateKey())
+            let persistence = makePersistence(fileName: "fuzz-enc-\(UUID().uuidString)", encryption: enc)
+            let originals = randomStoredObjects(count: 5)
+            try persistence.write(originals)
+            let loaded = try persistence.read([StoredObject].self)
+            XCTAssertEqual(Set(loaded.map(\.id)), Set(originals.map(\.id)))
+            for original in originals {
+                let match = loaded.first { $0.id == original.id }
+                XCTAssertEqual(match?.name, original.name)
+                XCTAssertEqual(match?.value, original.value)
+            }
+        }
+    }
+
+    func testPersistenceRoundTripWithEmptyCollection() throws {
+        let persistence = makePersistence(fileName: "fuzz-empty")
+        try persistence.write([StoredObject]())
+        XCTAssertEqual(try persistence.read([StoredObject].self).count, 0)
     }
 }

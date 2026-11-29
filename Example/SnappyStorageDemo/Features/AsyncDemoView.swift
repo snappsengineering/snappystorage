@@ -1,21 +1,15 @@
 import SwiftUI
 import SnappyStorage
 
-// MARK: - AsyncNoteViewModel
-
 @MainActor
 final class AsyncNoteViewModel: ObservableObject {
 
-    // MARK: - Properties
-
     @Published var notes: [Note] = []
 
-    private let service = try! ActorService<Note>(
+    private let service = ActorService<Note>(
         destination: .local(.documentDirectory),
         fileName: "NotesActor"
     )
-
-    // MARK: - Public
 
     func observeUpdates() async {
         for await collection in await service.updates {
@@ -32,17 +26,11 @@ final class AsyncNoteViewModel: ObservableObject {
     }
 }
 
-// MARK: - AsyncDemoView
-
 struct AsyncDemoView: View {
-
-    // MARK: - Properties
 
     @StateObject private var viewModel = AsyncNoteViewModel()
     @State private var newTitle = ""
     @State private var newBody = ""
-
-    // MARK: - Body
 
     var body: some View {
         NavigationStack {

@@ -21,8 +21,6 @@ final class BlobServiceTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - Tests
-
     func testStoreAndFetchData() throws {
         let service = BlobService(destination: .custom(tempDir.path), fileName: "blob", fileExtension: "bin")
         let data = Data("blob-bytes".utf8)
