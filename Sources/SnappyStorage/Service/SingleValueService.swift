@@ -62,7 +62,12 @@ open class SingleValueService<T: Codable> {
 
     // MARK: - Writing
 
+    /// Writes the value. Refuses to overwrite the file when a prior `load()` failed
+    /// (`lastLoadState == .failed`), matching collection write-blocking.
     public func save(_ value: T) throws {
+        guard lastLoadState != .failed else {
+            throw StorageError.writeBlockedWhileLoadFailed
+        }
         try persistence.write(value)
         lastError = nil
         lastLoadState = .present

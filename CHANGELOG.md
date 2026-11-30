@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- `Encryption?.openedPayload`: on decrypt failure, return raw bytes so pre-encryption plaintext JSON still loads (matches historical 877d6b5 behavior). Corrupt non-JSON payloads still fail at decode.
+- `SingleValueService.save`: throws `StorageError.writeBlockedWhileLoadFailed` when a prior `load()` failed, so defaults cannot overwrite an unreadable file.
+
 ## 2.0.0
 
 Local-first JSON collections with optional AES-GCM encryption, actor and Combine wrappers, and single-value storage. While `loadError` is set, collection writes return without changing memory or disk until `reload()` or `removeFile()`.

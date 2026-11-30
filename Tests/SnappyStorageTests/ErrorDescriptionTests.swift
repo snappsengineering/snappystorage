@@ -10,6 +10,10 @@ final class ErrorDescriptionTests: XCTestCase {
             "Failed to create directory: /tmp/x"
         )
         XCTAssertNotNil(StorageError.ioError(EncoderError.encodingFailed(NSError(domain: "t", code: 1))).errorDescription)
+        XCTAssertEqual(
+            StorageError.writeBlockedWhileLoadFailed.errorDescription,
+            "Write blocked: previous load failed"
+        )
     }
 
     func testEncryptionErrorDescriptions() {

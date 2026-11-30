@@ -79,8 +79,15 @@ extension Encryption? {
         return try encryption.encrypt(data)
     }
 
+    /// Decrypts when encryption is set. On decrypt failure returns the raw bytes so
+    /// pre-encryption plaintext JSON (tolerated by historical 877d6b5) can still decode.
+    /// Corrupt ciphertext that is not valid JSON will then fail at decode, which is correct.
     func openedPayload(from data: Data) throws -> Data {
         guard let encryption = self else { return data }
-        return try encryption.decrypt(data)
+        do {
+            return try encryption.decrypt(data)
+        } catch {
+            return data
+        }
     }
 }

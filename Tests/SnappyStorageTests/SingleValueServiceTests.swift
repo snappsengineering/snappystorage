@@ -85,4 +85,31 @@ final class SingleValueServiceTests: XCTestCase {
         XCTAssertNotNil(svc.lastError)
         XCTAssertEqual(svc.loadError?.localizedDescription, svc.lastError?.localizedDescription)
     }
+
+    func testSaveBlockedAfterFailedLoad() throws {
+        let storage = Storage(location: Location(destination: .custom(tempDir.path), file: File(name: "blocked")))
+        let original = Data("not json".utf8)
+        try storage.write(original)
+        let svc = SingleValueService<String>(destination: .custom(tempDir.path), fileName: "blocked")
+        XCTAssertThrowsError(try svc.load())
+        XCTAssertThrowsError(try svc.save("overwrite")) { error in
+            guard case StorageError.writeBlockedWhileLoadFailed = error else {
+                return XCTFail("Expected writeBlockedWhileLoadFailed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: tempDir.appendingPathComponent("blocked.json")), original)
+    }
+
+    func testPlaintextJSONLoadsWhenEncryptionEnabled() throws {
+        struct Pref: Codable, Equatable { var theme: String }
+        let plainURL = tempDir.appendingPathComponent("plain.json")
+        try Data(#"{"theme":"light"}"#.utf8).write(to: plainURL)
+        let svc = SingleValueService<Pref>(
+            destination: .custom(tempDir.path),
+            fileName: "plain",
+            encryption: Encryption(keyString: "com.snapps.schmoozy")
+        )
+        XCTAssertEqual(try svc.load(), Pref(theme: "light"))
+        XCTAssertEqual(svc.lastLoadState, .present)
+    }
 }

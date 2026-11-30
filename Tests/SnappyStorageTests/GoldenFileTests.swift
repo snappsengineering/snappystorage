@@ -77,4 +77,20 @@ final class GoldenFileTests: XCTestCase {
         XCTAssertFalse(raw.starts(with: Data("[".utf8)), "encrypted payload must not be plain JSON")
         XCTAssertEqual(try persistence.read([StoredObject].self).first?.value, 3)
     }
+
+    /// Matches historical 877d6b5: encryption enabled, but on-disk file is still plaintext JSON.
+    func testPlaintextCollectionLoadsWithEncryptionEnabled() throws {
+        let fixture = """
+        [{"id":"plain-1","name":"legacy","value":9}]
+        """
+        let storage = Storage(location: Location(destination: .custom(tempDir.path), file: File(name: "StoredObject")))
+        try storage.write(Data(fixture.utf8))
+
+        let service = Service<StoredObject>(
+            destination: .custom(tempDir.path),
+            encryption: Encryption(keyString: "com.snapps.schmoozy")
+        )
+        XCTAssertEqual(service.fetch(id: "plain-1")?.name, "legacy")
+        XCTAssertEqual(service.loadState, .loaded(count: 1))
+    }
 }
