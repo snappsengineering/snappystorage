@@ -168,4 +168,19 @@ private final class RacingKeyStore: KeyStore, @unchecked Sendable {
         #expect(Keychain.account(sharedAppID: nil) == "SnappyStorage")
         #expect(Keychain.account(sharedAppID: "com.example.app") == "SnappyStorage.com.example.app")
     }
+
+    // A real shared group needs a signed app and extension, so only the query is checked
+    @Test func accessGroupIsAddedToTheQuery() {
+        let query = Keychain(service: "SnappyStorage.Flags", accessGroup: "TEAMID.group.example").query
+        #expect(query[kSecAttrAccessGroup as String] as? String == "TEAMID.group.example")
+        #expect(query[kSecUseDataProtectionKeychain as String] as? Bool == true)
+        #expect(query[kSecAttrService as String] as? String == "SnappyStorage.Flags")
+        #expect(query[kSecAttrAccount as String] as? String == Keychain.account)
+    }
+
+    @Test func noAccessGroupKeepsTheAppKeychain() {
+        let query = Keychain(service: "SnappyStorage.Flags").query
+        #expect(query[kSecAttrAccessGroup as String] == nil)
+        #expect(query[kSecUseDataProtectionKeychain as String] == nil)
+    }
 }

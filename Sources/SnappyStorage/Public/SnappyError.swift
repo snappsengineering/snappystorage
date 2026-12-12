@@ -23,6 +23,7 @@ public struct SnappyError: Error, Hashable, Sendable {
         case invalidName
         case iCloudUnavailable
         case iCloudNotPublic
+        case deviceLocked
         case keychain(OSStatus)
     }
 
@@ -35,6 +36,7 @@ public struct SnappyError: Error, Hashable, Sendable {
     public static let invalidName = SnappyError(kind: .invalidName)
     public static let iCloudUnavailable = SnappyError(kind: .iCloudUnavailable)
     public static let iCloudNotPublic = SnappyError(kind: .iCloudNotPublic)
+    public static let deviceLocked = SnappyError(kind: .deviceLocked)
 
     public static func unsupportedSchema(_ schema: Int) -> SnappyError {
         SnappyError(kind: .unsupportedSchema(schema))
@@ -95,6 +97,21 @@ public struct SnappyError: Error, Hashable, Sendable {
     static func migrationFailed(_ version: Int, reason: String) -> SnappyError {
         SnappyError(kind: .migrationFailed(version), detail: reason)
     }
+
+    // Protected files fail with EPERM before first unlock; on a Mac EPERM is a sandbox denial, so only data protection platforms map it
+    static func lockedIfProtected(_ error: any Error, dataProtection: Bool = hasDataProtection) -> any Error {
+        guard dataProtection, let cocoa = error as? CocoaError, cocoa.code == .fileReadNoPermission || cocoa.code == .fileWriteNoPermission else { return error }
+        guard let underlying = cocoa.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSPOSIXErrorDomain, underlying.code == Int(EPERM) else { return error }
+        return SnappyError.deviceLocked
+    }
+
+    private static var hasDataProtection: Bool {
+        #if (os(iOS) && !targetEnvironment(macCatalyst)) || os(tvOS) || os(watchOS) || os(visionOS)
+        return !ProcessInfo.processInfo.isiOSAppOnMac
+        #else
+        return false
+        #endif
+    }
 }
 
 // MARK: LocalizedError
@@ -114,6 +131,7 @@ extension SnappyError: LocalizedError {
         case .invalidName: return "The name must be a plain file name: not empty, without \"/\", not starting with \".\" and not ending in \".backup\"."
         case .iCloudUnavailable: return "iCloud is not available: the user is not signed in, iCloud Drive is off for the app, or the app lacks the iCloud Documents capability."
         case .iCloudNotPublic: return "visibleInFiles needs NSUbiquitousContainerIsDocumentScopePublic set to true for the container under NSUbiquitousContainers in the app's Info.plist."
+        case .deviceLocked: return "Protected data isn't available yet: the device hasn't been unlocked since it restarted. Try again after the user unlocks it."
         case .keychain(let status): return "Keychain error \(status): \(SecCopyErrorMessageString(status, nil) as String? ?? "unknown")."
         }
     }

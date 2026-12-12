@@ -29,19 +29,25 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
     private let storage: Storage<T>
     private var stored: [T.ID: T] = [:]
     private var isLoaded = false
+    private let wipes: WipeCounter
+    private var seenWipe: Int
 
     // MARK: Public Properties
-    open var storedObjects: [T] { lock.withLock { T.sorted(stored.values) } }
+    open var storedObjects: [T] { lock.withLock { forgetIfWiped(); return T.sorted(stored.values) } }
 
     // MARK: init
     // The key lives in the Keychain, one per storageName
     public init(encryptionEnabled: Bool = false, backupEnabled: Bool = false, location: Location = .local) {
         let keychain = Keychain(service: "SnappyStorage.\(T.storageName)")
         self.storage = Storage(location: location, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keychain), backupEnabled: backupEnabled)
+        self.wipes = .shared
+        self.seenWipe = WipeCounter.shared.current
     }
 
-    init(encryptionEnabled: Bool, backupEnabled: Bool, location: Location, keyStore: KeyStore) {
-        self.storage = Storage(location: location, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keyStore), backupEnabled: backupEnabled)
+    init(encryptionEnabled: Bool, backupEnabled: Bool, location: Location, keyStore: KeyStore, wipes: WipeCounter = .shared) {
+        self.storage = Storage(location: location, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keyStore, wipes: wipes), backupEnabled: backupEnabled)
+        self.wipes = wipes
+        self.seenWipe = wipes.current
     }
 
     // MARK: Local DB Operations
@@ -50,13 +56,14 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
     @discardableResult
     open func load() async throws -> [T] {
         try lock.withLock {
+            forgetIfWiped()
             try reload()
             return T.sorted(stored.values)
         }
     }
 
     open func fetch(with id: T.ID) -> T? {
-        lock.withLock { stored[id] }
+        lock.withLock { forgetIfWiped(); return stored[id] }
     }
 
     open func fetch(where isIncluded: (T) -> Bool) -> [T] {
@@ -74,6 +81,7 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
 
     open func save(_ objects: [T]) async throws {
         try lock.withLock {
+            forgetIfWiped()
             try loadIfNeeded()
             var updated = stored
             for object in objects { updated[object.id] = object }
@@ -87,6 +95,7 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
 
     open func delete(_ objects: [T]) async throws {
         try lock.withLock {
+            forgetIfWiped()
             try loadIfNeeded()
             var updated = stored
             for object in objects { updated[object.id] = nil }
@@ -97,6 +106,7 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
     // Deletes the stored file and starts empty, only when the app decides an unreadable file can go
     open func reset() async throws {
         try lock.withLock {
+            forgetIfWiped()
             try storage.delete()
             stored = [:]
             isLoaded = true
@@ -106,6 +116,7 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
     // Replaces the file with the copy kept before the last write, only if that copy can be read
     open func restoreBackup() async throws {
         try lock.withLock {
+            forgetIfWiped()
             try storage.restoreBackup()
             try reload()
         }
@@ -114,6 +125,7 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
     // Puts back the file from before the last migration and migrates it again; saves made since then are lost
     open func restoreMigrationCopy() async throws {
         try lock.withLock {
+            forgetIfWiped()
             try storage.restoreSnapshot()
             try reload()
         }
@@ -129,6 +141,14 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
         if needsRewrite { try storage.write(T.sorted(loaded.values)) }
         stored = loaded
         isLoaded = true
+    }
+
+    // Call while holding the lock; after a wipe the objects are dropped and the next write loads the empty store first
+    private func forgetIfWiped() {
+        guard seenWipe != wipes.current else { return }
+        seenWipe = wipes.current
+        stored = [:]
+        isLoaded = false
     }
 
     // Writes before a load would otherwise replace the file with only the new objects

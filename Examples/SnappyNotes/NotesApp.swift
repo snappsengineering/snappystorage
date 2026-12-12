@@ -11,13 +11,13 @@ struct Note: Storable {
     static var defaultSort: [KeyPathComparator<Note>] { [KeyPathComparator(\Note.date, order: .reverse)] }
 }
 
-// The toggles, kept by a SingleValueService
+// The toggles, kept encrypted in UserDefaults by a SingleValueService
 struct NotesOptions: Codable, Equatable, Sendable {
     var encryptionEnabled = false
     var backupEnabled = false
 }
 
-// One file in the storage folder, as shown in the Files section
+// One file in the storage folder, or the toggles in UserDefaults, as shown in the Files section
 struct StoredFile: Identifiable {
     let name: String
     let size: Int
@@ -67,7 +67,9 @@ final class NotesStore {
 
     // MARK: Private Properties
     private static let folder = URL.applicationSupportDirectory.appending(path: "SnappyNotes", directoryHint: .isDirectory)
-    private let settings = SingleValueService<NotesOptions>(location: .directory(folder))
+    // Encrypted only to show the option, a few toggles need no secrecy
+    private static let settingsKey = "SnappyStorage.NotesOptions"
+    private let settings = SingleValueService<NotesOptions>(name: "NotesOptions", userDefaults: .standard, encryptionEnabled: true)
     private var options = NotesOptions()
     private var settingsFailed = false
     private var service = NotesStore.makeService(NotesOptions())
@@ -113,6 +115,12 @@ final class NotesStore {
         }
     }
 
+    // Logout: the notes folder, the toggles in UserDefaults and the keys go, then everything loads empty
+    func signOut() async {
+        guard await perform({ try await SnappyOperation.wipe(directories: [NotesStore.folder]).run() }) else { return }
+        await load()
+    }
+
     // Plain bytes in their own folder, ready to share
     func exportCSV() async {
         await perform { try await exports.save(NotesStore.csv(notes), named: "notes.csv") }
@@ -154,17 +162,21 @@ final class NotesStore {
         return Data((["title,date"] + rows).joined(separator: "\n").utf8)
     }
 
-    // Encrypted files start with SNAPPYAES1, plain files are readable; subfolders such as Exports are listed as Exports/name
+    // The UserDefaults value first, then the files; subfolders such as Exports are listed as Exports/name
     private static func readFiles() -> [StoredFile] {
         let paths = (FileManager.default.subpaths(atPath: folder.path) ?? []).sorted()
-        let marker = Data("SNAPPYAES1".utf8)
-        return paths.compactMap { path in
-            guard let data = FileManager.default.contents(atPath: folder.appending(path: path).path) else { return nil }
-            let preview = data.starts(with: marker)
-                ? "Encrypted: SNAPPYAES1 " + data.dropFirst(marker.count).prefix(24).map { String(format: "%02x", $0) }.joined()
-                : String(decoding: data.prefix(300), as: UTF8.self)
-            return StoredFile(name: path, size: data.count, preview: preview)
+        let stored = paths.compactMap { path in
+            FileManager.default.contents(atPath: folder.appending(path: path).path).map { StoredFile(name: path, size: $0.count, preview: preview($0)) }
         }
+        let defaults = UserDefaults.standard.data(forKey: settingsKey).map { StoredFile(name: "UserDefaults: \(settingsKey)", size: $0.count, preview: preview($0)) }
+        return (defaults.map { [$0] } ?? []) + stored
+    }
+
+    // Encrypted bytes start with SNAPPYAES1, plain ones are readable
+    private static func preview(_ data: Data) -> String {
+        let marker = Data("SNAPPYAES1".utf8)
+        guard data.starts(with: marker) else { return String(decoding: data.prefix(300), as: UTF8.self) }
+        return "Encrypted: SNAPPYAES1 " + data.dropFirst(marker.count).prefix(24).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -202,6 +214,7 @@ struct ContentView: View {
                 Toggle("Encrypt", isOn: $store.encryptionEnabled)
                 Toggle("Backup", isOn: $store.backupEnabled)
                 Button("Export CSV") { Task { await store.exportCSV() } }
+                Button("Sign Out", role: .destructive) { Task { await store.signOut() } }
             }
             .safeAreaInset(edge: .bottom) {
                 TextField("New note", text: $title).textFieldStyle(.roundedBorder).padding()
@@ -224,7 +237,7 @@ struct ContentView: View {
 
     // MARK: Private
 
-    // Only an unreadable file is worth discarding, a newer schema needs an app update
+    // Only an unreadable file is worth discarding; a newer schema needs an app update, deviceLocked only a later load
     private var canStartFresh: Bool {
         guard let error = store.failure as? SnappyError else { return false }
         return [.corrupted, .keyNotFound, .decryptionFailed, .backupNotFound].contains(error)

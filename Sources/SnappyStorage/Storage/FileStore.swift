@@ -32,62 +32,74 @@ final class FileStore {
 
     // Nil when the file is missing, raw is the bytes on disk, needsConversion when they are in the other format; a coordinated read downloads an iCloud file first
     func read(_ name: String) throws -> (data: Data, raw: Data, needsConversion: Bool)? {
-        try coordinate(reading: fileURL(name)) { url in
-            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-            let raw = try Data(contentsOf: url)
-            let opened = try open(raw)
-            return (opened.data, raw, opened.needsConversion)
+        try reading {
+            try coordinate(reading: fileURL(name)) { url in
+                guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+                let raw = try Data(contentsOf: url)
+                let opened = try open(raw)
+                return (opened.data, raw, opened.needsConversion)
+            }
         }
     }
 
     // The file is written first, then the backup is updated from the previous bytes
     func write(_ data: Data, to name: String) throws {
-        let encrypted = try crypt?.encrypt(data) ?? data
-        let previous = try coordinate(writing: fileURL(name), options: .forReplacing) { url in
-            let previous = try previousBytes(at: url)
-            try encrypted.write(to: url, options: .atomic)
-            return previous
+        try writing {
+            let encrypted = try crypt?.encrypt(data) ?? data
+            let previous = try coordinate(writing: fileURL(name), options: .forReplacing) { url in
+                let previous = try previousBytes(at: url)
+                try encrypted.write(to: url, options: .atomic)
+                return previous
+            }
+            if backupEnabled { updateBackup(of: name, with: previous) }
         }
-        if backupEnabled { updateBackup(of: name, with: previous) }
     }
 
     // Counts as a write; with backups the file is renamed to its backup in one step, so a crash can't lose it
     func remove(_ name: String) throws {
-        let backup = try backupURL(name)
-        try coordinate(writing: fileURL(name), options: .forDeleting) { url in
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
-            guard backupEnabled else { return try FileManager.default.removeItem(at: url) }
-            guard rename(url.path, backup.path) == 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)]) }
+        try writing {
+            let backup = try backupURL(name)
+            try coordinate(writing: fileURL(name), options: .forDeleting) { url in
+                guard FileManager.default.fileExists(atPath: url.path) else { return }
+                guard backupEnabled else { return try FileManager.default.removeItem(at: url) }
+                guard rename(url.path, backup.path) == 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)]) }
+            }
         }
     }
 
     // A missing file counts as deleted, the backup is kept
     func delete(_ name: String) throws {
-        try coordinate(writing: fileURL(name), options: .forDeleting) { url in
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
-            try FileManager.default.removeItem(at: url)
+        try writing {
+            try coordinate(writing: fileURL(name), options: .forDeleting) { url in
+                guard FileManager.default.fileExists(atPath: url.path) else { return }
+                try FileManager.default.removeItem(at: url)
+            }
         }
     }
 
     // Removes the subfolder with every file and backup in it, never the shared base folder
     func deleteFolder() throws {
         guard folder != nil else { return }
-        try coordinate(writing: directory(), options: .forDeleting) { url in
-            try FileManager.default.removeItem(at: url)
+        try writing {
+            try coordinate(writing: directory(), options: .forDeleting) { url in
+                try FileManager.default.removeItem(at: url)
+            }
         }
     }
 
     // The bytes from before a migration, as they were on disk; replaces the last snapshot and leaves the rolling backup alone
     func writeSnapshot(_ raw: Data, of name: String) throws {
-        try raw.write(to: directory().appendingPathComponent(name + FileStore.snapshotSuffix), options: .atomic)
+        try writing { try raw.write(to: directory().appendingPathComponent(name + FileStore.snapshotSuffix), options: .atomic) }
     }
 
     // Stored file names, without backups or hidden files; iCloud files not downloaded yet are listed by their real name
     func names() throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: directory().path)
-            .map { coordinated ? FileStore.iCloudName($0) : $0 }
-            .filter { !$0.hasPrefix(".") && !$0.hasSuffix(FileStore.backupSuffix) }
-            .sorted()
+        try reading {
+            try FileManager.default.contentsOfDirectory(atPath: directory().path)
+                .map { coordinated ? FileStore.iCloudName($0) : $0 }
+                .filter { !$0.hasPrefix(".") && !$0.hasSuffix(FileStore.backupSuffix) }
+                .sorted()
+        }
     }
 
     // MARK: Backup
@@ -105,18 +117,26 @@ final class FileStore {
     // MARK: Private
 
     private func restore(_ name: String, from url: URL, validate: (Data) throws -> Void) throws {
-        guard FileManager.default.fileExists(atPath: url.path) else { throw SnappyError.backupNotFound }
-        let raw = try Data(contentsOf: url)
-        try validate(open(raw).data)
-        try raw.write(to: fileURL(name), options: .atomic)
+        try writing {
+            guard FileManager.default.fileExists(atPath: url.path) else { throw SnappyError.backupNotFound }
+            let raw = try Data(contentsOf: url)
+            try validate(open(raw).data)
+            try raw.write(to: fileURL(name), options: .atomic)
+        }
     }
 
-    // Anything without the marker is plain and left to the caller to decode
+    // A protected file before first unlock throws deviceLocked
+    private func reading<R>(_ body: () throws -> R) throws -> R {
+        do { return try body() } catch { throw SnappyError.lockedIfProtected(error) }
+    }
+
+    // Same, and asks for time to finish when the app goes to the background
+    private func writing<R>(_ body: () throws -> R) throws -> R {
+        try Background.finish { try reading(body) }
+    }
+
     private func open(_ raw: Data) throws -> (data: Data, needsConversion: Bool) {
-        guard let crypt else { return (raw, false) }
-        let isPlain = !Crypt.isEncrypted(raw)
-        let data = isPlain ? raw : try crypt.decrypt(raw)
-        return (data, isPlain == crypt.isEnabled)
+        try crypt?.open(raw) ?? (data: raw, needsConversion: false)
     }
 
     private func previousBytes(at url: URL) throws -> Data? {

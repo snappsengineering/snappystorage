@@ -31,31 +31,55 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
 
     // MARK: Private Properties
     private let lock = NSLock()
-    private let files: FileStore
+    private let store: ByteStore
     private let name: String
-    private let fileName: String
+    private let key: String
     private let schema = 1
     private var stored: T?
     private var isLoaded = false
+    private let wipes: WipeCounter
+    private var seenWipe: Int
     // A value that isn't Versioned stays at version 1
     private let model = T.self as? any Versioned.Type
 
     // MARK: Public Properties
-    open var storedValue: T? { lock.withLock { stored } }
+    open var storedValue: T? { lock.withLock { forgetIfWiped(); return stored } }
 
     // MARK: init
     // Stored as <name>.json next to the collections, the key lives in the Keychain as SnappyStorage.<name>
     public init(name: String = String(describing: T.self), encryptionEnabled: Bool = false, backupEnabled: Bool = false, location: Location = .local) {
         let keychain = Keychain(service: "SnappyStorage.\(name)")
         self.name = name
-        self.fileName = "\(name).json"
-        self.files = FileStore(location: location, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keychain), backupEnabled: backupEnabled)
+        self.key = "\(name).json"
+        self.store = FileStore(location: location, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keychain), backupEnabled: backupEnabled)
+        self.wipes = .shared
+        self.seenWipe = WipeCounter.shared.current
     }
 
-    init(name: String, encryptionEnabled: Bool, backupEnabled: Bool, location: Location, keyStore: KeyStore) {
+    // Kept in UserDefaults as SnappyStorage.<name>, without backups; pass a suite to share it with extensions, and a keychain access group so they can decrypt it too
+    public init(name: String = String(describing: T.self), userDefaults: UserDefaults, encryptionEnabled: Bool = false, keychainAccessGroup: String? = nil) {
+        let keychain = Keychain(service: "SnappyStorage.\(name)", accessGroup: keychainAccessGroup)
         self.name = name
-        self.fileName = "\(name).json"
-        self.files = FileStore(location: location, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keyStore), backupEnabled: backupEnabled)
+        self.key = name
+        self.store = DefaultsStore(defaults: userDefaults, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keychain))
+        self.wipes = .shared
+        self.seenWipe = WipeCounter.shared.current
+    }
+
+    convenience init(name: String, userDefaults: UserDefaults, encryptionEnabled: Bool, keyStore: KeyStore, wipes: WipeCounter = .shared) {
+        self.init(name: name, key: name, store: DefaultsStore(defaults: userDefaults, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keyStore, wipes: wipes)), wipes: wipes)
+    }
+
+    convenience init(name: String, encryptionEnabled: Bool, backupEnabled: Bool, location: Location, keyStore: KeyStore, wipes: WipeCounter = .shared) {
+        self.init(name: name, key: "\(name).json", store: FileStore(location: location, crypt: Crypt(isEnabled: encryptionEnabled, keyStore: keyStore, wipes: wipes), backupEnabled: backupEnabled), wipes: wipes)
+    }
+
+    private init(name: String, key: String, store: ByteStore, wipes: WipeCounter) {
+        self.name = name
+        self.key = key
+        self.store = store
+        self.wipes = wipes
+        self.seenWipe = wipes.current
     }
 
     // MARK: Local DB Operations
@@ -64,6 +88,7 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
     @discardableResult
     open func load() async throws -> T? {
         try lock.withLock {
+            forgetIfWiped()
             try reload()
             return stored
         }
@@ -71,8 +96,9 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
 
     open func save(_ value: T) async throws {
         try lock.withLock {
+            forgetIfWiped()
             try loadIfNeeded()
-            try files.write(encode(value), to: fileName)
+            try store.write(encode(value), to: key)
             stored = value
         }
     }
@@ -80,8 +106,9 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
     // Removes the value; with backupEnabled, restoreBackup() brings it back
     open func delete() async throws {
         try lock.withLock {
+            forgetIfWiped()
             try loadIfNeeded()
-            try files.remove(fileName)
+            try store.remove(key)
             stored = nil
         }
     }
@@ -89,7 +116,8 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
     // Deletes the stored file without reading it, only when the app decides an unreadable file can go
     open func reset() async throws {
         try lock.withLock {
-            try files.delete(fileName)
+            forgetIfWiped()
+            try store.delete(key)
             stored = nil
             isLoaded = true
         }
@@ -98,7 +126,8 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
     // Replaces the file with the copy kept before the last write, only if that copy can be read
     open func restoreBackup() async throws {
         try lock.withLock {
-            try files.restoreBackup(fileName) { _ = try decode($0) }
+            forgetIfWiped()
+            try store.restoreBackup(key) { _ = try decode($0) }
             try reload()
         }
     }
@@ -106,7 +135,8 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
     // Puts back the file from before the last migration and migrates it again; a save made since then is lost
     open func restoreMigrationCopy() async throws {
         try lock.withLock {
-            try files.restoreSnapshot(fileName) { _ = try decode($0) }
+            forgetIfWiped()
+            try store.restoreSnapshot(key) { _ = try decode($0) }
             try reload()
         }
     }
@@ -115,20 +145,28 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
 
     // Call while holding the lock; rewrites the file after a migration, keeping a snapshot first, or when encryption was switched on or off
     private func reload() throws {
-        guard let file = try files.read(fileName) else {
+        guard let file = try store.read(key) else {
             stored = nil
             isLoaded = true
             return
         }
         let (value, migrated) = try decode(file.data)
         if migrated {
-            try files.writeSnapshot(file.raw, of: fileName)
-            try files.write(encode(value), to: fileName)
+            try store.writeSnapshot(file.raw, of: key)
+            try store.write(encode(value), to: key)
         } else if file.needsConversion {
-            try files.write(file.data, to: fileName)
+            try store.write(file.data, to: key)
         }
         stored = value
         isLoaded = true
+    }
+
+    // Call while holding the lock; after a wipe the value is dropped and the next write loads the empty store first
+    private func forgetIfWiped() {
+        guard seenWipe != wipes.current else { return }
+        seenWipe = wipes.current
+        stored = nil
+        isLoaded = false
     }
 
     // A write never replaces a file that could not be read

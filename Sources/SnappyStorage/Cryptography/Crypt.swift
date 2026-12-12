@@ -13,12 +13,16 @@ final class Crypt {
     // MARK: Private Properties
     private let keyStore: KeyStore
     private var cachedKey: SymmetricKey?
+    private let wipes: WipeCounter
+    private var seenWipe: Int
     private static let marker = Data("SNAPPYAES1".utf8)
 
     // MARK: init
-    init(isEnabled: Bool, keyStore: KeyStore) {
+    init(isEnabled: Bool, keyStore: KeyStore, wipes: WipeCounter = .shared) {
         self.isEnabled = isEnabled
         self.keyStore = keyStore
+        self.wipes = wipes
+        self.seenWipe = wipes.current
     }
 
     // MARK: Crypt Operations
@@ -41,6 +45,13 @@ final class Crypt {
         return try SnappyAES.decrypt(data.dropFirst(Crypt.marker.count), key: key)
     }
 
+    // Anything without the marker is plain and left to the caller to decode; needsConversion when it is in the other format
+    func open(_ raw: Data) throws -> (data: Data, needsConversion: Bool) {
+        let isPlain = !Crypt.isEncrypted(raw)
+        let data = isPlain ? raw : try decrypt(raw)
+        return (data, isPlain == isEnabled)
+    }
+
     // MARK: Private
 
     // Creates and saves the key on first use
@@ -58,7 +69,12 @@ final class Crypt {
         return key
     }
 
+    // A key cached before a wipe was deleted with it
     private func existingKey() throws -> SymmetricKey? {
+        if seenWipe != wipes.current {
+            seenWipe = wipes.current
+            cachedKey = nil
+        }
         if let cachedKey { return cachedKey }
         guard let data = try keyStore.read() else { return nil }
         cachedKey = SymmetricKey(data: data)
