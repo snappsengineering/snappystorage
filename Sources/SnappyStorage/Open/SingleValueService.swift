@@ -12,6 +12,7 @@ public protocol SingleValueServiceProtocol {
     func delete() async throws
     func reset() async throws
     func restoreBackup() async throws
+    func restoreMigrationCopy() async throws
 }
 
 // MARK: - File
@@ -36,6 +37,8 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
     private let schema = 1
     private var stored: T?
     private var isLoaded = false
+    // A value that isn't Versioned stays at version 1
+    private let model = T.self as? any Versioned.Type
 
     // MARK: Public Properties
     open var storedValue: T? { lock.withLock { stored } }
@@ -100,17 +103,30 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
         }
     }
 
+    // Puts back the file from before the last migration and migrates it again; a save made since then is lost
+    open func restoreMigrationCopy() async throws {
+        try lock.withLock {
+            try files.restoreSnapshot(fileName) { _ = try decode($0) }
+            try reload()
+        }
+    }
+
     // MARK: Private
 
-    // Call while holding the lock, rewrites the file when encryption was switched on or off
+    // Call while holding the lock; rewrites the file after a migration, keeping a snapshot first, or when encryption was switched on or off
     private func reload() throws {
         guard let file = try files.read(fileName) else {
             stored = nil
             isLoaded = true
             return
         }
-        let value = try decode(file.data)
-        if file.needsConversion { try files.write(file.data, to: fileName) }
+        let (value, migrated) = try decode(file.data)
+        if migrated {
+            try files.writeSnapshot(file.raw, of: fileName)
+            try files.write(encode(value), to: fileName)
+        } else if file.needsConversion {
+            try files.write(file.data, to: fileName)
+        }
         stored = value
         isLoaded = true
     }
@@ -122,10 +138,11 @@ open class SingleValueService<T: Codable & Sendable>: SingleValueServiceProtocol
     }
 
     private func encode(_ value: T) throws -> Data {
-        try JSONFile.encode(ValueFile(type: name, schema: schema, version: 1, value: value))
+        try JSONFile.encode(ValueFile(type: name, schema: schema, version: model?.version ?? 1, value: value))
     }
 
-    private func decode(_ data: Data) throws -> T {
-        try JSONFile.decode(ValueFile<T>.self, from: data, type: name, schema: schema).value
+    private func decode(_ data: Data) throws -> (value: T, migrated: Bool) {
+        let (file, migrated) = try JSONFile.decode(ValueFile<T>.self, from: data, type: name, schema: schema, model: model, body: .value)
+        return (file.value, migrated)
     }
 }

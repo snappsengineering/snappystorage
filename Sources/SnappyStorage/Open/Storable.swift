@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Protocol
 
-public protocol Storable: Codable, Identifiable, Hashable, Sendable where ID: Codable & Hashable & Sendable {
+public protocol Storable: Codable, Identifiable, Hashable, Sendable, Versioned where ID: Codable & Hashable & Sendable {
 
     // File name and type tag of the stored collection
     static var storageName: String { get }

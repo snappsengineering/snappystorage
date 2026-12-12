@@ -6,7 +6,6 @@ import Foundation
 private struct File<Item: Codable>: Codable {
     let type: String
     let schema: Int
-    // The model's version, always 1 until migrations
     let version: Int
     let items: [Item]
 }
@@ -27,14 +26,20 @@ final class Storage<T: Storable> {
 
     // MARK: Local DB Operations
 
-    // A missing file is an empty store, needsConversion when the file is in the other format
-    func read() throws -> (items: [T], needsConversion: Bool) {
-        guard let file = try files.read(fileName) else { return ([], false) }
-        return (try decode(file.data), file.needsConversion)
+    // A missing file is an empty store; needsRewrite when it was migrated or is in the other format, snapshot holds the bytes from before a migration
+    func read() throws -> (items: [T], needsRewrite: Bool, snapshot: Data?) {
+        guard let file = try files.read(fileName) else { return ([], false, nil) }
+        let decoded = try decode(file.data)
+        return (decoded.items, file.needsConversion || decoded.migrated, decoded.migrated ? file.raw : nil)
     }
 
     func write(_ items: [T]) throws {
-        try files.write(JSONFile.encode(File(type: T.storageName, schema: schema, version: 1, items: items)), to: fileName)
+        try files.write(JSONFile.encode(File(type: T.storageName, schema: schema, version: T.version, items: items)), to: fileName)
+    }
+
+    // Written before the migrated file, so a failed write still leaves the old file in place
+    func writeSnapshot(_ raw: Data) throws {
+        try files.writeSnapshot(raw, of: fileName)
     }
 
     // A missing file counts as deleted, the backup is kept
@@ -47,12 +52,17 @@ final class Storage<T: Storable> {
         try files.restoreBackup(fileName) { _ = try decode($0) }
     }
 
+    // Puts back the file from before the last migration, the next read migrates it again
+    func restoreSnapshot() throws {
+        try files.restoreSnapshot(fileName) { _ = try decode($0) }
+    }
+
     // MARK: Private
 
-    private func decode(_ data: Data) throws -> [T] {
-        let file = try JSONFile.decode(File<T>.self, from: data, type: T.storageName, schema: schema)
+    private func decode(_ data: Data) throws -> (items: [T], migrated: Bool) {
+        let (file, migrated) = try JSONFile.decode(File<T>.self, from: data, type: T.storageName, schema: schema, model: T.self, body: .items)
         // SnappyStorage never writes duplicate ids, so one means the file was changed elsewhere
         guard Set(file.items.map(\.id)).count == file.items.count else { throw SnappyError.corrupted }
-        return file.items
+        return (file.items, migrated)
     }
 }

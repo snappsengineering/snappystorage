@@ -8,10 +8,14 @@ public struct SnappyError: Error, Hashable, Sendable {
 
     // MARK: Private Properties
     private let kind: Kind
+    // Extra text for the description, left out of equality so `catch` matches on the kind alone
+    private var detail: String?
 
     private enum Kind: Hashable, Sendable {
         case corrupted
         case unsupportedSchema(Int)
+        case newerVersion(Int)
+        case migrationFailed(Int)
         case encryptionFailed
         case decryptionFailed
         case keyNotFound
@@ -36,6 +40,14 @@ public struct SnappyError: Error, Hashable, Sendable {
         SnappyError(kind: .unsupportedSchema(schema))
     }
 
+    public static func newerVersion(_ version: Int) -> SnappyError {
+        SnappyError(kind: .newerVersion(version))
+    }
+
+    public static func migrationFailed(_ version: Int) -> SnappyError {
+        SnappyError(kind: .migrationFailed(version))
+    }
+
     public static func keychain(_ status: OSStatus) -> SnappyError {
         SnappyError(kind: .keychain(status))
     }
@@ -44,6 +56,14 @@ public struct SnappyError: Error, Hashable, Sendable {
     public var schema: Int? {
         guard case .unsupportedSchema(let schema) = kind else { return nil }
         return schema
+    }
+
+    // The version in the file, for newerVersion and migrationFailed
+    public var version: Int? {
+        switch kind {
+        case .newerVersion(let version), .migrationFailed(let version): return version
+        default: return nil
+        }
     }
 
     // The Keychain status, for keychain
@@ -56,6 +76,25 @@ public struct SnappyError: Error, Hashable, Sendable {
     public static func ~= (pattern: SnappyError, error: any Error) -> Bool {
         (error as? SnappyError) == pattern
     }
+
+    public static func == (lhs: SnappyError, rhs: SnappyError) -> Bool {
+        lhs.kind == rhs.kind
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(kind)
+    }
+
+    // MARK: init
+    private init(kind: Kind, detail: String? = nil) {
+        self.kind = kind
+        self.detail = detail
+    }
+
+    // A failed step, with its own error text in the description
+    static func migrationFailed(_ version: Int, reason: String) -> SnappyError {
+        SnappyError(kind: .migrationFailed(version), detail: reason)
+    }
 }
 
 // MARK: LocalizedError
@@ -65,6 +104,8 @@ extension SnappyError: LocalizedError {
     public var errorDescription: String? {
         switch kind {
         case .corrupted: return "The stored file is unreadable or was changed outside SnappyStorage."
+        case .newerVersion(let version): return "The stored file uses version \(version), which is newer than this version of the app supports."
+        case .migrationFailed(let version): return "The stored file at version \(version) could not be migrated" + (detail.map { ": \($0)" } ?? ".")
         case .unsupportedSchema(let schema): return "The stored file uses schema \(schema), which is newer than this version of SnappyStorage supports."
         case .encryptionFailed: return "The data could not be encrypted."
         case .decryptionFailed: return "The stored file could not be decrypted with the key in the Keychain, or it was damaged."

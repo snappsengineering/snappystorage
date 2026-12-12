@@ -17,6 +17,7 @@ public protocol ServiceProtocol {
     func delete(_ objects: [T]) async throws
     func reset() async throws
     func restoreBackup() async throws
+    func restoreMigrationCopy() async throws
 }
 
 // MARK: - Service
@@ -110,13 +111,22 @@ open class Service<T: Storable>: ServiceProtocol, @unchecked Sendable {
         }
     }
 
+    // Puts back the file from before the last migration and migrates it again; saves made since then are lost
+    open func restoreMigrationCopy() async throws {
+        try lock.withLock {
+            try storage.restoreSnapshot()
+            try reload()
+        }
+    }
+
     // MARK: Private
 
-    // Call while holding the lock, rewrites the file when encryption was switched on or off
+    // Call while holding the lock; rewrites the file after a migration, keeping a snapshot first, or when encryption was switched on or off
     private func reload() throws {
-        let (items, needsConversion) = try storage.read()
+        let (items, needsRewrite, snapshot) = try storage.read()
         let loaded = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        if needsConversion { try storage.write(T.sorted(loaded.values)) }
+        if let snapshot { try storage.writeSnapshot(snapshot) }
+        if needsRewrite { try storage.write(T.sorted(loaded.values)) }
         stored = loaded
         isLoaded = true
     }

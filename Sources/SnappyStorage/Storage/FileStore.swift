@@ -12,6 +12,7 @@ final class FileStore {
     private let backupEnabled: Bool
     private let coordinated: Bool
     private static let backupSuffix = ".backup"
+    private static let snapshotSuffix = ".premigration"
 
     // MARK: init
     // No crypt keeps the bytes as they are, coordinated goes through NSFileCoordinator, needed for iCloud files
@@ -29,11 +30,13 @@ final class FileStore {
 
     // MARK: File Operations
 
-    // Nil when the file is missing, needsConversion when it is in the other format; a coordinated read downloads an iCloud file first
-    func read(_ name: String) throws -> (data: Data, needsConversion: Bool)? {
+    // Nil when the file is missing, raw is the bytes on disk, needsConversion when they are in the other format; a coordinated read downloads an iCloud file first
+    func read(_ name: String) throws -> (data: Data, raw: Data, needsConversion: Bool)? {
         try coordinate(reading: fileURL(name)) { url in
             guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-            return try open(Data(contentsOf: url))
+            let raw = try Data(contentsOf: url)
+            let opened = try open(raw)
+            return (opened.data, raw, opened.needsConversion)
         }
     }
 
@@ -74,6 +77,11 @@ final class FileStore {
         }
     }
 
+    // The bytes from before a migration, as they were on disk; replaces the last snapshot and leaves the rolling backup alone
+    func writeSnapshot(_ raw: Data, of name: String) throws {
+        try raw.write(to: directory().appendingPathComponent(name + FileStore.snapshotSuffix), options: .atomic)
+    }
+
     // Stored file names, without backups or hidden files; iCloud files not downloaded yet are listed by their real name
     func names() throws -> [String] {
         try FileManager.default.contentsOfDirectory(atPath: directory().path)
@@ -86,14 +94,22 @@ final class FileStore {
 
     // Checks the backup can be read before it replaces the file
     func restoreBackup(_ name: String, validate: (Data) throws -> Void) throws {
-        let url = try backupURL(name)
+        try restore(name, from: backupURL(name), validate: validate)
+    }
+
+    // Same for the snapshot from before the last migration, which is kept
+    func restoreSnapshot(_ name: String, validate: (Data) throws -> Void) throws {
+        try restore(name, from: directory().appendingPathComponent(name + FileStore.snapshotSuffix), validate: validate)
+    }
+
+    // MARK: Private
+
+    private func restore(_ name: String, from url: URL, validate: (Data) throws -> Void) throws {
         guard FileManager.default.fileExists(atPath: url.path) else { throw SnappyError.backupNotFound }
         let raw = try Data(contentsOf: url)
         try validate(open(raw).data)
         try raw.write(to: fileURL(name), options: .atomic)
     }
-
-    // MARK: Private
 
     // Anything without the marker is plain and left to the caller to decode
     private func open(_ raw: Data) throws -> (data: Data, needsConversion: Bool) {
